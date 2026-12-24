@@ -30,7 +30,17 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  const body = (await req.json()) as { action?: "view" | "download" | "upvote"; voterId?: string };
+  let body: { action?: "view" | "download" | "upvote"; voterId?: string };
+  try {
+    body = (await req.json()) as { action?: "view" | "download" | "upvote"; voterId?: string };
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
+
+  const target = await getResourceById(id);
+  if (!target || target.status !== "published") {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
 
   if (body.action === "view" || body.action === "download") {
     const updated = await incrementResourceMetric(id, body.action);
@@ -44,9 +54,13 @@ export async function PATCH(
   if (body.action === "upvote") {
     const user = await getSessionUser();
     const ip = req.headers.get("x-forwarded-for") ?? "local";
+    const clientVoter =
+      typeof body.voterId === "string" && body.voterId.length > 0 && body.voterId.length <= 64
+        ? body.voterId
+        : "browser";
     const voterKey = user
       ? `u:${user.id}`
-      : `anon:${crypto.createHash("sha256").update(`${ip}:${body.voterId ?? "browser"}`).digest("hex").slice(0, 16)}`;
+      : `anon:${crypto.createHash("sha256").update(`${ip}:${clientVoter}`).digest("hex").slice(0, 16)}`;
 
     const result = await toggleResourceUpvote(id, voterKey);
     if (!result) return NextResponse.json({ error: "Not found" }, { status: 404 });

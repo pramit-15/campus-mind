@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getBranches, getPlatformStats, getSubjects } from "@/lib/store";
 import { getStoragePoolStatus } from "@/lib/storage";
 import { isAiConfigured } from "@/lib/ai";
-import { isGoogleAuthConfigured } from "@/lib/auth";
+import { isGoogleAuthConfigured, isPreviewAuthEnabled } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/db";
 
 export async function GET() {
@@ -18,7 +18,11 @@ export async function GET() {
     stats,
     system: {
       databaseMode: isDatabaseConfigured ? "neon-postgres" : "local-preview",
-      authMode: isGoogleAuthConfigured ? "google-oauth" : "preview-account",
+      authMode: isGoogleAuthConfigured
+        ? "google-oauth"
+        : isPreviewAuthEnabled
+          ? "preview-account"
+          : "unconfigured",
       aiMode: isAiConfigured() ? "gemini-flash" : "local-heuristic",
       storage: getStoragePoolStatus(),
     },

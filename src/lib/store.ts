@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { eq, desc, sql } from "drizzle-orm";
+import { and, eq, desc, sql } from "drizzle-orm";
 import { db, isDatabaseConfigured } from "@/db";
 import * as schema from "@/db/schema";
 import {
@@ -41,6 +41,7 @@ interface LocalStoreData {
   reports: ReportItem[];
   requests: ResourceRequest[];
   upvotes: Record<string, string[]>; // resourceId -> voterKeys[]
+  requestUpvotes: Record<string, string[]>; // requestId -> voterKeys[]
   logs: ModerationLog[];
 }
 
@@ -56,6 +57,7 @@ function createInitialData(): LocalStoreData {
     reports: SEED_REPORTS,
     requests: SEED_REQUESTS,
     upvotes: {},
+    requestUpvotes: {},
     logs: SEED_LOGS,
   };
 }
@@ -67,6 +69,8 @@ function readLocalStore(): LocalStoreData {
   try {
     if (existsSync(DATA_FILE)) {
       const parsed = JSON.parse(readFileSync(DATA_FILE, "utf8")) as LocalStoreData;
+      parsed.upvotes ??= {};
+      parsed.requestUpvotes ??= {};
       memoryStore = parsed;
       return parsed;
     }
@@ -252,13 +256,16 @@ export async function updateUserProfile(
   }
 ): Promise<UserProfile | null> {
   if (isDatabaseConfigured && db) {
+    const existing = patch.socialLinks ? await getUserById(userId) : null;
     const [updated] = await db
       .update(schema.users)
       .set({
         ...(patch.displayName ? { displayName: patch.displayName } : {}),
         ...(patch.branchId !== undefined ? { branchId: patch.branchId } : {}),
         ...(patch.semester !== undefined ? { semester: patch.semester } : {}),
-        ...(patch.socialLinks ? { socialLinks: patch.socialLinks } : {}),
+        ...(patch.socialLinks
+          ? { socialLinks: { ...(existing?.socialLinks ?? {}), ...patch.socialLinks } }
+          : {}),
       })
       .where(eq(schema.users.id, userId))
       .returning();
@@ -581,8 +588,76 @@ export async function reportResource(input: {
   reporterId: string;
   reason: ReportItem["reason"];
   details: string;
-}): Promise<{ resource: Resource; quarantined: boolean } | null> {
-  const newReport: ReportItem = {
+}): Promise<{ resource: Resource; quarantined: boolean; duplicate: boolean } | null> {
+  if (isDatabaseConfigured && db) {
+    const current = await getResourceById(input.resourceId);
+    if (!current) return null;
+
+    // One active report per account per resource keeps a single user from triggering quarantine.
+    const existing = await db
+      .select({ id: schema.reports.id })
+      .from(schema.reports)
+      .where(
+        and(
+          eq(schema.reports.resourceId, input.resourceId),
+          eq(schema.reports.reporterId, input.reporterId),
+          eq(schema.reports.resolved, false)
+        )
+      )
+      .limit(1);
+    if (existing.length > 0) {
+      return { resource: current, quarantined: false, duplicate: true };
+    }
+
+    const now = new Date();
+    await db.insert(schema.reports).values({
+      id: `rep-${crypto.randomBytes(5).toString("hex")}`,
+      resourceId: input.resourceId,
+      reporterId: input.reporterId,
+      reason: input.reason,
+      details: input.details,
+      resolved: false,
+      createdAt: now,
+    });
+    const activeReports = await db
+      .select({ id: schema.reports.id })
+      .from(schema.reports)
+      .where(
+        and(
+          eq(schema.reports.resourceId, input.resourceId),
+          eq(schema.reports.resolved, false)
+        )
+      );
+    const activeCount = activeReports.length;
+    const shouldQuarantine =
+      current.status === "published" && activeCount >= REPORT_QUARANTINE_THRESHOLD;
+    await db
+      .update(schema.resources)
+      .set({
+        reportCount: activeCount,
+        ...(shouldQuarantine ? { status: "quarantined" as const } : {}),
+        updatedAt: now,
+      })
+      .where(eq(schema.resources.id, input.resourceId));
+    const updated = await getResourceById(input.resourceId);
+    return updated ? { resource: updated, quarantined: shouldQuarantine, duplicate: false } : null;
+  }
+
+  const store = readLocalStore();
+  const r = store.resources.find((x) => x.id === input.resourceId);
+  if (!r) return null;
+
+  const duplicate = store.reports.some(
+    (rep) =>
+      rep.resourceId === input.resourceId &&
+      rep.reporterId === input.reporterId &&
+      !rep.resolved
+  );
+  if (duplicate) {
+    return { resource: r, quarantined: false, duplicate: true };
+  }
+
+  store.reports.unshift({
     id: `rep-${crypto.randomBytes(5).toString("hex")}`,
     resourceId: input.resourceId,
     reporterId: input.reporterId,
@@ -590,43 +665,19 @@ export async function reportResource(input: {
     details: input.details,
     resolved: false,
     createdAt: new Date().toISOString(),
-  };
-
-  if (isDatabaseConfigured && db) {
-    await db.insert(schema.reports).values({
-      ...newReport,
-      createdAt: new Date(newReport.createdAt),
-    });
-    const current = await getResourceById(input.resourceId);
-    if (!current) return null;
-    const nextReports = current.reportCount + 1;
-    const shouldQuarantine =
-      current.status === "published" && nextReports >= REPORT_QUARANTINE_THRESHOLD;
-    await db
-      .update(schema.resources)
-      .set({
-        reportCount: nextReports,
-        ...(shouldQuarantine ? { status: "quarantined" } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.resources.id, input.resourceId));
-    const updated = await getResourceById(input.resourceId);
-    return updated ? { resource: updated, quarantined: shouldQuarantine } : null;
-  }
-
-  const store = readLocalStore();
-  const r = store.resources.find((x) => x.id === input.resourceId);
-  if (!r) return null;
-  store.reports.unshift(newReport);
-  r.reportCount += 1;
+  });
+  const activeCount = store.reports.filter(
+    (rep) => rep.resourceId === input.resourceId && !rep.resolved
+  ).length;
+  r.reportCount = activeCount;
   const shouldQuarantine =
-    r.status === "published" && r.reportCount >= REPORT_QUARANTINE_THRESHOLD;
+    r.status === "published" && activeCount >= REPORT_QUARANTINE_THRESHOLD;
   if (shouldQuarantine) {
     r.status = "quarantined";
   }
   r.updatedAt = new Date().toISOString();
   persistLocalStore(store);
-  return { resource: r, quarantined: shouldQuarantine };
+  return { resource: r, quarantined: shouldQuarantine, duplicate: false };
 }
 
 export async function getReportsForResource(resourceId?: string): Promise<ReportItem[]> {
@@ -748,21 +799,67 @@ export async function createRequest(
   return reqItem;
 }
 
-export async function upvoteRequest(id: string): Promise<ResourceRequest | null> {
+export async function toggleRequestUpvote(
+  id: string,
+  voterKey: string
+): Promise<{ request: ResourceRequest; upvoted: boolean } | null> {
   if (isDatabaseConfigured && db) {
-    await db
-      .update(schema.resourceRequests)
-      .set({ upvoteCount: sql`${schema.resourceRequests.upvoteCount} + 1` })
-      .where(eq(schema.resourceRequests.id, id));
+    const existingRequest = (await getRequests()).find((r) => r.id === id);
+    if (!existingRequest) return null;
+    const existing = await db
+      .select({ voterKey: schema.requestUpvotes.voterKey })
+      .from(schema.requestUpvotes)
+      .where(
+        and(
+          eq(schema.requestUpvotes.requestId, id),
+          eq(schema.requestUpvotes.voterKey, voterKey)
+        )
+      )
+      .limit(1);
+    const hasVoted = existing.length > 0;
+    if (hasVoted) {
+      await db
+        .delete(schema.requestUpvotes)
+        .where(
+          and(
+            eq(schema.requestUpvotes.requestId, id),
+            eq(schema.requestUpvotes.voterKey, voterKey)
+          )
+        );
+      await db
+        .update(schema.resourceRequests)
+        .set({ upvoteCount: sql`GREATEST(0, ${schema.resourceRequests.upvoteCount} - 1)` })
+        .where(eq(schema.resourceRequests.id, id));
+    } else {
+      await db.insert(schema.requestUpvotes).values({ requestId: id, voterKey });
+      await db
+        .update(schema.resourceRequests)
+        .set({ upvoteCount: sql`${schema.resourceRequests.upvoteCount} + 1` })
+        .where(eq(schema.resourceRequests.id, id));
+    }
     const all = await getRequests();
-    return all.find((r) => r.id === id) ?? null;
+    const updated = all.find((r) => r.id === id);
+    return updated ? { request: updated, upvoted: !hasVoted } : null;
   }
+
   const store = readLocalStore();
   const item = store.requests.find((r) => r.id === id);
   if (!item) return null;
-  item.upvoteCount += 1;
+  const voters = store.requestUpvotes[id] ?? [];
+  const idx = voters.indexOf(voterKey);
+  let upvoted: boolean;
+  if (idx >= 0) {
+    voters.splice(idx, 1);
+    item.upvoteCount = Math.max(0, item.upvoteCount - 1);
+    upvoted = false;
+  } else {
+    voters.push(voterKey);
+    item.upvoteCount += 1;
+    upvoted = true;
+  }
+  store.requestUpvotes[id] = voters;
   persistLocalStore(store);
-  return item;
+  return { request: item, upvoted };
 }
 
 // ------------------------------------------------------------------

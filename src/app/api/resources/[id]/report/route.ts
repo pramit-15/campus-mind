@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
-import { REPORT_QUARANTINE_THRESHOLD, reportResource } from "@/lib/store";
+import {
+  REPORT_QUARANTINE_THRESHOLD,
+  getResourceById,
+  reportResource,
+} from "@/lib/store";
 import type { ReportItem } from "@/types";
 
 export async function POST(
@@ -16,10 +20,29 @@ export async function POST(
   }
 
   const { id } = await context.params;
-  const body = (await req.json()) as {
-    reason?: ReportItem["reason"];
-    details?: string;
-  };
+  const resource = await getResourceById(id);
+  if (!resource || resource.status === "removed") {
+    return NextResponse.json({ error: "Resource not found." }, { status: 404 });
+  }
+  if (resource.status !== "published") {
+    return NextResponse.json(
+      { error: "This resource is already in the hidden review queue for moderators." },
+      { status: 409 }
+    );
+  }
+  if (resource.uploaderId === user.id) {
+    return NextResponse.json(
+      { error: "You cannot report a resource that you uploaded." },
+      { status: 400 }
+    );
+  }
+
+  let body: { reason?: ReportItem["reason"]; details?: string } = {};
+  try {
+    body = (await req.json()) as { reason?: ReportItem["reason"]; details?: string };
+  } catch {
+    body = {};
+  }
 
   const validReasons: ReportItem["reason"][] = [
     "irrelevant",
@@ -41,9 +64,20 @@ export async function POST(
     return NextResponse.json({ error: "Resource not found." }, { status: 404 });
   }
 
+  if (result.duplicate) {
+    return NextResponse.json({
+      reportCount: result.resource.reportCount,
+      quarantined: false,
+      duplicate: true,
+      threshold: REPORT_QUARANTINE_THRESHOLD,
+      message: "You have already reported this resource. Moderators will review it.",
+    });
+  }
+
   return NextResponse.json({
     reportCount: result.resource.reportCount,
     quarantined: result.quarantined,
+    duplicate: false,
     threshold: REPORT_QUARANTINE_THRESHOLD,
     message: result.quarantined
       ? `This resource reached ${REPORT_QUARANTINE_THRESHOLD} reports and has been moved to the hidden review queue for moderators.`

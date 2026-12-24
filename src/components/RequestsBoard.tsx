@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { ArrowUp, CloudArrowUp, Plus } from "@phosphor-icons/react";
@@ -23,22 +23,56 @@ export function RequestsBoard({ initialRequests, subjects }: RequestsBoardProps)
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [votedIds, setVotedIds] = useState<Record<string, boolean>>({});
 
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("cm-request-votes");
+      if (raw) setVotedIds(JSON.parse(raw) as Record<string, boolean>);
+    } catch {
+      // ignore malformed local state
+    }
+  }, []);
+
+  const persistVotes = (next: Record<string, boolean>) => {
+    setVotedIds(next);
+    try {
+      localStorage.setItem("cm-request-votes", JSON.stringify(next));
+    } catch {
+      // ignore storage restrictions
+    }
+  };
+
+  const getVoterId = () => {
+    try {
+      const existing = localStorage.getItem("cm-voter-id");
+      if (existing) return existing;
+      const fresh = Math.random().toString(36).slice(2, 12);
+      localStorage.setItem("cm-voter-id", fresh);
+      return fresh;
+    } catch {
+      return "browser";
+    }
+  };
 
   const handleUpvote = async (id: string) => {
     const res = await fetch("/api/requests", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({ id, voterId: getVoterId() }),
     });
     if (res.ok) {
-      const data = (await res.json()) as { request: ResourceRequest };
+      const data = (await res.json()) as { request: ResourceRequest; upvoted?: boolean };
       setRequests((prev) =>
         prev
           .map((item) => (item.id === id ? data.request : item))
           .sort((a, b) => b.upvoteCount - a.upvoteCount)
       );
+      if (typeof data.upvoted === "boolean") {
+        persistVotes({ ...votedIds, [id]: data.upvoted });
+      }
     }
   };
 
@@ -199,6 +233,11 @@ export function RequestsBoard({ initialRequests, subjects }: RequestsBoardProps)
                   type="button"
                   onClick={() => handleUpvote(req.id)}
                   className="btn-secondary inline-flex h-8 items-center gap-1 px-2.5 font-mono text-xs"
+                  style={{
+                    background: votedIds[req.id] ? "var(--pastel-green-bg)" : undefined,
+                    color: votedIds[req.id] ? "var(--pastel-green-fg)" : undefined,
+                  }}
+                  title={votedIds[req.id] ? "Remove your upvote" : "Upvote this request"}
                 >
                   <ArrowUp size={13} weight="bold" />
                   {req.upvoteCount}

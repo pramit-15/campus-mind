@@ -10,6 +10,9 @@ export const isGoogleAuthConfigured = Boolean(
 
 const isDevFallbackAllowed = process.env.NODE_ENV !== "production" && !isGoogleAuthConfigured;
 
+// Local preview sign-in is strictly unavailable on production deployments.
+export const isPreviewAuthEnabled = isDevFallbackAllowed;
+
 export const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? "pramitshrivastav15@gmail.com")
   .split(",")
   .map((e) => e.trim().toLowerCase())
@@ -57,10 +60,19 @@ if (isDevFallbackAllowed && !isGoogleAuthConfigured) {
   );
 }
 
+// Never fall back to a predictable secret in production. If AUTH_SECRET is missing
+// on Vercel, Auth.js fails closed with MissingSecret instead of accepting forged sessions.
+const authSecret =
+  process.env.AUTH_SECRET ??
+  (process.env.NODE_ENV === "production"
+    ? undefined
+    : "campusmind-local-dev-secret-change-in-production");
+
 export const { handlers, signIn, signOut, auth } = NextAuth({
   providers,
+  trustHost: true,
   session: { strategy: "jwt" },
-  secret: process.env.AUTH_SECRET ?? "campusmind-local-dev-secret-change-in-production",
+  secret: authSecret,
   pages: {
     signIn: "/signin",
   },

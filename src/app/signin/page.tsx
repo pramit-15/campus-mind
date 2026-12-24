@@ -1,4 +1,4 @@
-import { isGoogleAuthConfigured } from "@/lib/auth";
+import { isGoogleAuthConfigured, isPreviewAuthEnabled } from "@/lib/auth";
 import { SignInCard } from "@/components/SignInCard";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +13,7 @@ export default async function SignInPage({
     <div className="py-6 sm:py-10">
       <SignInCard
         googleEnabled={isGoogleAuthConfigured}
+        previewEnabled={isPreviewAuthEnabled}
         callbackUrl={params.callbackUrl}
       />
     </div>

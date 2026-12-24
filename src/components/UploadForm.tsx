@@ -3,6 +3,9 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
+import { upload as uploadToVercelBlob } from "@vercel/blob/client";
+import { genUploader } from "uploadthing/client";
+import type { CampusMindFileRouter } from "@/app/api/uploadthing/core";
 import {
   CheckCircle,
   CloudArrowUp,
@@ -14,6 +17,18 @@ import {
 import type { ResourceType, Subject } from "@/types";
 import { AiExtractedBadge } from "@/components/AiExtractedBadge";
 import { formatBytes } from "@/lib/format";
+import { MAX_DIRECT_UPLOAD_BYTES, normalizeUploadMimeType } from "@/lib/upload-policy";
+
+const utUploader = genUploader<CampusMindFileRouter>({ url: "/api/uploadthing" });
+const IMAGE_PREVIEW_MAX_BYTES = 1.5 * 1024 * 1024;
+
+interface StoredFile {
+  provider: "uploadthing" | "vercel_blob";
+  fileUrl: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+}
 
 interface UploadFormProps {
   subjects: Subject[];
@@ -24,6 +39,61 @@ interface UploadFormProps {
     combinedDirectLimitBytes: number;
   };
   aiMode: string;
+}
+
+function sanitizeStorageFileName(name: string): string {
+  const cleaned = name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100);
+  return cleaned || "upload";
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      resolve(result.replace(/^data:[^;]+;base64,/, ""));
+    };
+    reader.onerror = () => reject(new Error("Could not read image preview."));
+    reader.readAsDataURL(file);
+  });
+}
+
+interface BaseUploadFields {
+  title: string;
+  description: string;
+  subjectId: string;
+  resourceType: ResourceType;
+  unitNumber: string;
+  academicYear: string;
+  examSession: string;
+  facultyName: string;
+  topics: string;
+  isAnonymous: boolean;
+  confirmedCoursework: boolean;
+  sourceUrl: string;
+  linkedin: string;
+  github: string;
+  instagram: string;
+}
+
+function appendBaseFormFields(fd: FormData, fields: BaseUploadFields) {
+  fd.append("title", fields.title);
+  fd.append("description", fields.description);
+  fd.append("subjectId", fields.subjectId);
+  fd.append("resourceType", fields.resourceType);
+  fd.append("unitNumber", fields.unitNumber);
+  fd.append("academicYear", fields.academicYear);
+  fd.append("examSession", fields.examSession);
+  fd.append("facultyName", fields.facultyName);
+  fd.append("topics", fields.topics);
+  fd.append("isAnonymous", String(fields.isAnonymous));
+  fd.append("confirmedCoursework", String(fields.confirmedCoursework));
+  fd.append("sourceUrl", fields.sourceUrl);
+  if (!fields.isAnonymous) {
+    fd.append("linkedin", fields.linkedin);
+    fd.append("github", fields.github);
+    fd.append("instagram", fields.instagram);
+  }
 }
 
 async function compressImageIfNeeded(file: File): Promise<File> {
@@ -103,6 +173,7 @@ export function UploadForm({
   const [autoTagLoading, setAutoTagLoading] = useState(false);
   const [autoTagNote, setAutoTagNote] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadStage, setUploadStage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{
     message: string;
@@ -131,7 +202,9 @@ export function UploadForm({
     const fd = new FormData();
     fd.append("fileName", file?.name ?? externalUrl);
     fd.append("title", title);
-    if (file) fd.append("file", file);
+    if (file && file.type.startsWith("image/") && file.size <= 3 * 1024 * 1024) {
+      fd.append("file", file);
+    }
 
     try {
       const res = await fetch("/api/ai/autotag", { method: "POST", body: fd });
@@ -160,35 +233,7 @@ export function UploadForm({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true);
-    setError(null);
-    setResult(null);
-
-    const fd = new FormData();
-    fd.append("title", title);
-    fd.append("description", description);
-    fd.append("subjectId", subjectId);
-    fd.append("resourceType", resourceType);
-    fd.append("unitNumber", unitNumber);
-    fd.append("academicYear", academicYear);
-    fd.append("examSession", examSession);
-    fd.append("facultyName", facultyName);
-    fd.append("topics", topics);
-    fd.append("isAnonymous", String(isAnonymous));
-    fd.append("confirmedCoursework", String(confirmedCoursework));
-    fd.append("storagePreference", storagePreference);
-    if (!isAnonymous) {
-      fd.append("linkedin", linkedin);
-      fd.append("github", github);
-      fd.append("instagram", instagram);
-    }
-    if (mode === "file" && file) fd.append("file", file);
-    if (mode === "link") fd.append("externalUrl", externalUrl);
-    if (sourceUrl.trim()) fd.append("sourceUrl", sourceUrl.trim());
-
-    const res = await fetch("/api/resources", { method: "POST", body: fd });
+  const handleResponse = async (res: Response) => {
     const data = (await res.json()) as {
       error?: string;
       message?: string;
@@ -196,13 +241,10 @@ export function UploadForm({
       resource?: { status: string; subjectId: string };
       aiCheck?: { reason: string; confidence: number };
     };
-    setSubmitting(false);
-
     if (!res.ok) {
       setError(data.error ?? "Upload failed.");
       return;
     }
-
     setResult({
       message: data.message ?? "Uploaded.",
       routingReason: data.routingReason ?? "",
@@ -211,6 +253,179 @@ export function UploadForm({
       aiReason: data.aiCheck?.reason ?? "",
       aiConfidence: data.aiCheck?.confidence ?? 0,
     });
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    setResult(null);
+    setUploadStage("Preparing upload...");
+
+    const baseFields: BaseUploadFields = {
+      title,
+      description,
+      subjectId,
+      resourceType,
+      unitNumber,
+      academicYear,
+      examSession,
+      facultyName,
+      topics,
+      isAnonymous,
+      confirmedCoursework,
+      sourceUrl: sourceUrl.trim(),
+      linkedin: isAnonymous ? "" : linkedin,
+      github: isAnonymous ? "" : github,
+      instagram: isAnonymous ? "" : instagram,
+    };
+
+    const submitLocalMultipart = async (uploadFile: File) => {
+      setUploadStage("Uploading to local preview storage...");
+      const fd = new FormData();
+      appendBaseFormFields(fd, baseFields);
+      fd.append("storagePreference", storagePreference);
+      fd.append("file", uploadFile);
+      const res = await fetch("/api/resources", { method: "POST", body: fd });
+      await handleResponse(res);
+    };
+
+    try {
+      if (mode === "link") {
+        if (!externalUrl.trim()) {
+          throw new Error("Paste a Google Drive, OneDrive, or official link.");
+        }
+        setUploadStage("Submitting link...");
+        const res = await fetch("/api/resources", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...baseFields,
+            unitNumber: unitNumber || null,
+            externalUrl: externalUrl.trim(),
+          }),
+        });
+        await handleResponse(res);
+        return;
+      }
+
+      if (!file) {
+        throw new Error("Please choose a file to upload, or switch to External link.");
+      }
+      if (file.size > MAX_DIRECT_UPLOAD_BYTES) {
+        throw new Error(
+          "Direct files must be 15 MB or smaller. For larger files, paste a Google Drive or official link."
+        );
+      }
+      const effectiveMime = normalizeUploadMimeType(file.type, file.name);
+      if (!effectiveMime) {
+        throw new Error("Allowed formats: PDF, JPG, PNG, WebP, PPT/PPTX, DOC/DOCX, TXT.");
+      }
+      const uploadFile =
+        file.type === effectiveMime
+          ? file
+          : new File([file], file.name, { type: effectiveMime });
+
+      const cloudConfigured =
+        storageInfo.uploadthingConfigured || storageInfo.vercelBlobConfigured;
+
+      // Local preview (no cloud tokens): multipart upload still works on localhost.
+      if (!cloudConfigured) {
+        await submitLocalMultipart(uploadFile);
+        return;
+      }
+
+      // Production / cloud mode: upload the file straight from the browser to the provider,
+      // so 15 MB files never pass through Vercel's ~4.5 MB serverless body limit.
+      setUploadStage("Planning free storage route...");
+      const planRes = await fetch("/api/upload/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ size: uploadFile.size, preference: storagePreference }),
+      });
+      const plan = (await planRes.json()) as {
+        provider?: "uploadthing" | "vercel_blob" | "local";
+        reason?: string;
+        error?: string;
+      };
+      if (!planRes.ok || !plan.provider) {
+        throw new Error(plan.error ?? "Could not find available free storage for this upload.");
+      }
+      if (plan.provider === "local") {
+        await submitLocalMultipart(uploadFile);
+        return;
+      }
+
+      const uploadVia = async (provider: "uploadthing" | "vercel_blob"): Promise<StoredFile> => {
+        if (provider === "uploadthing") {
+          setUploadStage("Uploading directly to UploadThing...");
+          const uploaded = await utUploader.uploadFiles("campusResource", {
+            files: [uploadFile],
+          });
+          const first = uploaded[0];
+          if (!first) throw new Error("UploadThing did not return an uploaded file.");
+          return {
+            provider,
+            fileUrl: first.ufsUrl ?? first.url,
+            fileName: uploadFile.name,
+            mimeType: effectiveMime,
+            fileSizeBytes: uploadFile.size,
+          };
+        }
+        setUploadStage("Uploading directly to Vercel Blob...");
+        const blob = await uploadToVercelBlob(
+          `campusmind/${Date.now()}-${sanitizeStorageFileName(uploadFile.name)}`,
+          uploadFile,
+          {
+            access: "public",
+            handleUploadUrl: "/api/upload/blob",
+            contentType: effectiveMime,
+          }
+        );
+        return {
+          provider,
+          fileUrl: blob.url,
+          fileName: uploadFile.name,
+          mimeType: effectiveMime,
+          fileSizeBytes: uploadFile.size,
+        };
+      };
+
+      let storedFile: StoredFile;
+      try {
+        storedFile = await uploadVia(plan.provider);
+      } catch (primaryError) {
+        const fallbackProvider: "uploadthing" | "vercel_blob" =
+          plan.provider === "uploadthing" ? "vercel_blob" : "uploadthing";
+        const fallbackConfigured =
+          fallbackProvider === "uploadthing"
+            ? storageInfo.uploadthingConfigured
+            : storageInfo.vercelBlobConfigured;
+        if (!fallbackConfigured) throw primaryError;
+        storedFile = await uploadVia(fallbackProvider);
+      }
+
+      setUploadStage("Running AI coursework check...");
+      const payload: Record<string, unknown> = { ...baseFields, storedFile };
+      if (uploadFile.type.startsWith("image/") && uploadFile.size <= IMAGE_PREVIEW_MAX_BYTES) {
+        try {
+          payload.previewImageBase64 = await fileToBase64(uploadFile);
+        } catch {
+          // Image preview is optional for AI validation.
+        }
+      }
+      const res = await fetch("/api/resources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      await handleResponse(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Upload failed.");
+    } finally {
+      setSubmitting(false);
+      setUploadStage("");
+    }
   };
 
   if (status === "loading") {
@@ -609,7 +824,7 @@ export function UploadForm({
           className="btn-primary inline-flex h-10 items-center gap-2 px-5 text-sm font-medium disabled:opacity-60"
         >
           <CloudArrowUp size={16} weight="bold" />
-          {submitting ? "Running AI check & uploading..." : "Validate & publish"}
+          {submitting ? uploadStage || "Running AI check & uploading..." : "Validate & publish"}
         </button>
       </div>
     </form>

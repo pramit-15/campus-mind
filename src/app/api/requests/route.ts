@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { getSessionUser } from "@/lib/auth";
 import {
   createRequest,
   getRequests,
   getSubjectById,
-  upvoteRequest,
+  toggleRequestUpvote,
 } from "@/lib/store";
+import { isValidResourceType } from "@/lib/validation";
 import type { ResourceType } from "@/types";
 
 export async function GET() {
@@ -26,32 +28,46 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const body = (await req.json()) as {
+  let body: {
     title?: string;
     details?: string;
     subjectId?: string;
     resourceType?: ResourceType;
     isAnonymous?: boolean;
   };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
 
-  if (!body.title?.trim() || !body.subjectId) {
+  const title = String(body.title ?? "").trim();
+  if (!title || !body.subjectId) {
     return NextResponse.json(
       { error: "Request title and subject are required." },
       { status: 400 }
     );
   }
+  if (title.length > 140) {
+    return NextResponse.json(
+      { error: "Request title must be 140 characters or fewer." },
+      { status: 400 }
+    );
+  }
 
-  const subject = await getSubjectById(body.subjectId);
+  const subject = await getSubjectById(String(body.subjectId));
   if (!subject) {
     return NextResponse.json({ error: "Subject not found." }, { status: 404 });
   }
 
+  const resourceType = isValidResourceType(body.resourceType) ? body.resourceType : "notes";
+
   const created = await createRequest({
-    title: body.title.trim().slice(0, 140),
+    title,
     details: String(body.details ?? "").trim().slice(0, 500),
     subjectId: subject.id,
     semester: subject.semester,
-    resourceType: body.resourceType ?? "notes",
+    resourceType,
     requesterId: user.id,
     isAnonymous: Boolean(body.isAnonymous),
   });
@@ -60,13 +76,29 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const body = (await req.json()) as { id?: string };
+  let body: { id?: string; voterId?: string };
+  try {
+    body = (await req.json()) as { id?: string; voterId?: string };
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
   if (!body.id) {
     return NextResponse.json({ error: "Request ID required." }, { status: 400 });
   }
-  const updated = await upvoteRequest(body.id);
+
+  const user = await getSessionUser();
+  const ip = req.headers.get("x-forwarded-for") ?? "local";
+  const clientVoter =
+    typeof body.voterId === "string" && body.voterId.length > 0 && body.voterId.length <= 64
+      ? body.voterId
+      : "browser";
+  const voterKey = user
+    ? `u:${user.id}`
+    : `anon:${crypto.createHash("sha256").update(`${ip}:${clientVoter}`).digest("hex").slice(0, 16)}`;
+
+  const updated = await toggleRequestUpvote(body.id, voterKey);
   if (!updated) {
     return NextResponse.json({ error: "Request not found." }, { status: 404 });
   }
-  return NextResponse.json({ request: updated });
+  return NextResponse.json({ request: updated.request, upvoted: updated.upvoted });
 }

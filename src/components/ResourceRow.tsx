@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import {
@@ -39,6 +39,24 @@ export function ResourceRow({ resource, subjectLabel, onQuarantined }: ResourceR
   const [details, setDetails] = useState("");
   const [reportStatus, setReportStatus] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Count one view per browser session per resource so library activity reflects real visits.
+  useEffect(() => {
+    const key = `cm-viewed-${resource.id}`;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch {
+      // Ignore storage restrictions; still record the view below.
+    }
+    void fetch(`/api/resources/${resource.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "view" }),
+    }).catch(() => {
+      // View tracking is best-effort.
+    });
+  }, [resource.id]);
 
   const meta = RESOURCE_TYPE_META[resource.resourceType] ?? {
     label: resource.resourceType,

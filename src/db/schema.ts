@@ -115,6 +115,18 @@ export const resourceRequests = pgTable("resource_requests", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+export const requestUpvotes = pgTable(
+  "request_upvotes",
+  {
+    requestId: text("request_id")
+      .notNull()
+      .references(() => resourceRequests.id, { onDelete: "cascade" }),
+    voterKey: text("voter_key").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.requestId, t.voterKey] })]
+);
+
 export const moderationLogs = pgTable("moderation_logs", {
   id: text("id").primaryKey(),
   actorId: text("actor_id").notNull(),

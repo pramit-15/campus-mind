@@ -6,6 +6,7 @@ import { GoogleLogo, ShieldCheck } from "@phosphor-icons/react";
 
 interface SignInCardProps {
   googleEnabled: boolean;
+  previewEnabled: boolean;
   callbackUrl?: string;
 }
 
@@ -15,7 +16,11 @@ const PREVIEW_ACCOUNTS = [
   { email: "pramitshrivastav15@gmail.com", name: "Pramit Shrivastav", label: "Admin · Full access" },
 ];
 
-export function SignInCard({ googleEnabled, callbackUrl = "/upload" }: SignInCardProps) {
+export function SignInCard({
+  googleEnabled,
+  previewEnabled,
+  callbackUrl = "/upload",
+}: SignInCardProps) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);
@@ -56,7 +61,7 @@ export function SignInCard({ googleEnabled, callbackUrl = "/upload" }: SignInCar
           <GoogleLogo size={16} weight="bold" />
           Continue with Google
         </button>
-      ) : (
+      ) : previewEnabled ? (
         <div className="space-y-4">
           <div className="rounded-md border p-3 text-[11px]" style={{ borderColor: "var(--border)", background: "var(--surface-subtle)", color: "var(--text-muted)" }}>
             Local preview mode: add <code className="font-mono">AUTH_GOOGLE_ID</code> and{" "}
@@ -114,6 +119,15 @@ export function SignInCard({ googleEnabled, callbackUrl = "/upload" }: SignInCar
               {loading ? "Signing in..." : "Continue with email (preview)"}
             </button>
           </form>
+        </div>
+      ) : (
+        <div
+          className="rounded-md border p-3 text-xs leading-relaxed"
+          style={{ borderColor: "var(--border)", background: "var(--surface-subtle)", color: "var(--text-muted)" }}
+        >
+          Google sign-in is not configured on this deployment yet. Browsing and downloading stay
+          open, and sign-in will appear once <code className="font-mono">AUTH_GOOGLE_ID</code> and{" "}
+          <code className="font-mono">AUTH_GOOGLE_SECRET</code> are added in Vercel.
         </div>
       )}
     </div>
