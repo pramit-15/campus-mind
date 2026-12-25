@@ -8,3 +8,5 @@ out
 next-env.d.ts
 .data
 public/uploads
+# Pre-existing BIT Durg autonomous syllabi (~292 MB) exceed Vercel Hobby's 100 MB static-file limit; kept locally only.
+public/docs/syllabus/Autonomous/
