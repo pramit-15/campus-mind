@@ -8,6 +8,7 @@ A student-owned, zero-cost, open-access academic library and study intelligence 
 - **BIT Durg curriculum structure:**
   - **First Year (Common):** Semester 1 and Semester 2 (no branch/section split).
   - **Years 2–4 (Semesters 3–8):** All 11 official B.Tech branches (`CSE`, `CSE-DS`, `CSE-AI`, `CST`, `IT`, `ECS`, `ET&T`, `EE`, `EEE`, `ME`, `CE`) with shared/common subjects mapped across multiple branches without duplicate uploads.
+- **CSVTU curriculum archive:** Verified official B.Tech scheme and semester-wise syllabus PDFs for **2024-25, 2025-26 and 2026-27** under `public/docs/` (311 PDFs, 29 branch folders), with full metadata, SHA-256 hashes, missing-document notes and BIT branch coverage in `public/docs/manifest.json` and `public/docs/README.txt`.
 - **AI validation & study intelligence (marked `AI-extracted · Verify`):**
   - Pre-publish relevance validator (flags spam/irrelevant uploads into the hidden review queue).
   - Heading/filename auto-tagger for PYQs, units, and exam sessions.
